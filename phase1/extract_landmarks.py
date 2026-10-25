@@ -1,278 +1,114 @@
-import os
+"""
+Dataset SignAlphaSet - Processamento Simples
+Itera sobre pastas A-Z, extrai landmarks e salva em CSV
+"""
+
 import cv2
-import json
-import numpy as np
-from hand_landmark_extractor import HandLandmarkExtractor
 import pandas as pd
+from pathlib import Path
+from tqdm import tqdm
+from hand_landmark_extractor import HandLandmarkExtractor
+import logging
+
+# Configurar logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
-class LandmarkBatchProcessor:
+def processar_dataset(dataset_path="../data/raw/asl_alphabet_train/asl_alphabet_train", output_path="./processed_dataset"):
     """
-    Processa todas as imagens do dataset e extrai landmarks
+    Itera sobre pastas A-Z, extrai landmarks e salva em CSV.
+
+    Args:
+        dataset_path: Caminho para pasta com subpastas A-Z
+        output_path: Caminho para salvar o CSV
     """
 
-    def __init__(self, dataset_path, output_path):
-        self.dataset_path = dataset_path
-        self.output_path = output_path
-        self.extractor = HandLandmarkExtractor()
-        self.landmarks_data = []
+    # Criar pasta de saída
+    Path(output_path).mkdir(parents=True, exist_ok=True)
 
-    def process_dataset(self):
-        """
-        Itera sobre todas as pastas (A-Z) e processa as imagens
-        """
-        print("=" * 70)
-        print("INICIANDO EXTRAÇÃO DE LANDMARKS")
-        print("=" * 70)
+    # Inicializar extrator
+    extractor = HandLandmarkExtractor(static_image_mode=True, max_num_hands=2)
 
-        # Listar todas as pastas (letras A-Z)
-        letter_folders = sorted(
-            [
-                d
-                for d in os.listdir(self.dataset_path)
-                if os.path.isdir(os.path.join(self.dataset_path, d))
-            ]
-        )
+    # Lista para acumular dados
+    dados = []
 
-        total_images = 0
-        successful_extractions = 0
-        failed_extractions = 0
+    # Nomes dos landmarks
+    landmark_names = extractor.landmark_names
 
-        for letter_idx, letter in enumerate(letter_folders):
-            letter_path = os.path.join(self.dataset_path, letter)
-            image_files = [
-                f
-                for f in os.listdir(letter_path)
-                if f.lower().endswith((".jpg", ".jpeg", ".png"))
-            ]
+    # Iterar sobre pastas A-Z
+    dataset_dir = Path(dataset_path)
+    letras = sorted(
+        [f for f in dataset_dir.iterdir() if f.is_dir() and len(f.name) == 1]
+    )
 
-            print(
-                f"\n[{letter_idx + 1}/{len(letter_folders)}] Processando letra: {letter}"
-            )
-            print(f"    Total de imagens: {len(image_files)}")
+    logger.info(f"Encontradas {len(letras)} pastas: {[f.name for f in letras]}")
 
-            for img_idx, image_file in enumerate(image_files):
-                image_path = os.path.join(letter_path, image_file)
+    for letra_dir in letras:
+        letra = letra_dir.name
 
-                try:
-                    image = cv2.imread(image_path)
+        # Obter imagens na pasta
+        imagens = [
+            f
+            for f in letra_dir.iterdir()
+            if f.suffix.lower() in [".jpg", ".jpeg", ".png", ".bmp"]
+        ]
 
-                    if image is None:
-                        failed_extractions += 1
-                        continue
+        logger.info(f"\nProcessando letra '{letra}': {len(imagens)} imagens")
 
-                    hands_data = self.extractor.process_image_landmarks(image)
-
-                    if not hands_data:  # Se lista vazia, nenhuma mão detectada
-                        failed_extractions += 1
-                        continue
-
-                    left_hand_landmarks = None
-                    right_hand_landmarks = None
-                    detected_hands = []
-
-                    for hand_data in hands_data:
-                        handedness = hand_data["handedness"]
-                        landmarks_norm = hand_data["landmarks_normalized"]
-
-                        detected_hands.append(handedness)
-
-                        if handedness == "Left":
-                            left_hand_landmarks = landmarks_norm.tolist()
-                        elif handedness == "Right":
-                            right_hand_landmarks = landmarks_norm.tolist()
-
-                    data_point = {
-                        "letter": letter,
-                        "image_filename": image_file,
-                        "image_path": image_path,
-                        "left_hand_landmarks": left_hand_landmarks,
-                        "right_hand_landmarks": right_hand_landmarks,
-                        "detected_hands": detected_hands,
-                    }
-
-                    self.landmarks_data.append(data_point)
-                    successful_extractions += 1
-
-                    if (img_idx + 1) % 10 == 0:
-                        print(
-                            f"    ✓ Processadas {img_idx + 1}/{len(image_files)} imagens"
-                        )
-
-                except Exception as e:
-                    print(f"    ❌ Erro ao processar {image_file}: {str(e)}")
-                    failed_extractions += 1
+        # Processar cada imagem
+        for img_path in tqdm(imagens, desc=f"Letra {letra}", unit="img"):
+            try:
+                # Carregar imagem
+                img = cv2.imread(str(img_path))
+                if img is None:
                     continue
 
-                total_images += 1
+                # Extrair landmarks
+                hands_data = extractor.process_image_landmarks(img)
 
-        # Resumo
-        print("\n" + "=" * 70)
-        print("RESUMO DA EXTRAÇÃO")
-        print("=" * 70)
-        print(f"Total de imagens processadas: {total_images}")
-        print(f"Extrações bem-sucedidas: {successful_extractions}")
-        print(f"Extrações falhadas: {failed_extractions}")
-        print(f"Taxa de sucesso: {(successful_extractions / total_images * 100):.2f}%")
+                # Processar cada mão detectada
+                for hand_data in hands_data:
+                    handedness = hand_data.get("handedness", "Unknown")
+                    landmarks = hand_data.get("landmarks_normalized", None)
 
-        return self.landmarks_data
+                    if landmarks is not None and len(landmarks) == 21:
+                        # Criar linha do dataset
+                        row = {
+                            "image_path": img_path.name,
+                            "letter": letra,
+                            "hand": handedness,
+                        }
 
-    def save_dataset(self):
-        """
-        Guardar o dataset de landmarks em formato estruturado
-        """
-        print("\n" + "=" * 70)
-        print("GUARDANDO DATASET PROCESSADO")
-        print("=" * 70)
+                        # Adicionar coordenadas dos 21 landmarks
+                        for idx, name in enumerate(landmark_names):
+                            row[f"{name}_x"] = float(landmarks[idx, 0])
+                            row[f"{name}_y"] = float(landmarks[idx, 1])
+                            row[f"{name}_z"] = float(landmarks[idx, 2])
 
-        # Criar pasta de saída se não existir
-        os.makedirs(self.output_path, exist_ok=True)
+                        dados.append(row)
 
-        # 1. Guardar em JSON (formato legível)
-        json_path = os.path.join(self.output_path, "landmarks_dataset.json")
-        with open(json_path, "w") as f:
-            json.dump(self.landmarks_data, f, indent=2)
-        print(f"✓ Dataset guardado em JSON: {json_path}")
+            except Exception as e:
+                logger.warning(f"Erro ao processar {img_path.name}: {e}")
+                continue
 
-        # 2. Guardar em CSV (para análise rápida)
-        csv_path = os.path.join(self.output_path, "landmarks_dataset.csv")
+    # Converter para DataFrame
+    df = pd.DataFrame(dados)
 
-        # Preparar dados para CSV (uma linha por imagem)
-        csv_data = []
-        for data_point in self.landmarks_data:
-            row = {
-                "letter": data_point["letter"],
-                "image_filename": data_point["image_filename"],
-                "num_hands_detected": len(
-                    [h for h in data_point["detected_hands"] if h is not None]
-                ),
-                "has_left_hand": data_point["left_hand_landmarks"] is not None,
-                "has_right_hand": data_point["right_hand_landmarks"] is not None,
-            }
+    # Salvar em CSV
+    csv_path = Path(output_path) / "kaggle_dataset.csv"
+    df.to_csv(csv_path, index=False)
 
-            # Adicionar coordenadas (se existirem)
-            if data_point["left_hand_landmarks"] is not None:
-                for i, coord in enumerate(data_point["left_hand_landmarks"]):
-                    row[f"left_x_{i}"] = coord
-                    row[f"left_y_{i}"] = coord
-                    row[f"left_z_{i}"] = coord
+    logger.info(f"\n✓ Dataset salvo: {csv_path}")
+    logger.info(f"  Total de amostras: {len(df)}")
+    logger.info(f"  Total de colunas: {len(df.columns)}")
+    logger.info(f"  Shape: {df.shape}")
 
-            if data_point["right_hand_landmarks"] is not None:
-                for i, coord in enumerate(data_point["right_hand_landmarks"]):
-                    row[f"right_x_{i}"] = coord
-                    row[f"right_y_{i}"] = coord
-                    row[f"right_z_{i}"] = coord
+    return df
 
-            csv_data.append(row)
-
-        df = pd.DataFrame(csv_data)
-        df.to_csv(csv_path, index=False)
-        print(f"✓ Dataset guardado em CSV: {csv_path}")
-
-        # 3. Guardar em NumPy (para ML rápido)
-        npy_path = os.path.join(self.output_path, "landmarks_array.npy")
-
-        # Preparar array de landmarks (64 features por amostra)
-        # 21 pontos × 3 coords × 2 mãos = 126 features (se ambas as mãos presentes)
-        # Para simplificar: usar sempre 63 features (uma mão por amostra)
-        landmarks_array = []
-        labels = []
-
-        for data_point in self.landmarks_data:
-            # Priorizar mão direita se presente, senão esquerda
-            if data_point["right_hand_landmarks"] is not None:
-                landmarks = np.array(data_point["right_hand_landmarks"]).flatten()
-            elif data_point["left_hand_landmarks"] is not None:
-                landmarks = np.array(data_point["left_hand_landmarks"]).flatten()
-            else:
-                continue  # Ignorar se nenhuma mão detectada
-
-            landmarks_array.append(landmarks)
-            labels.append(data_point["letter"])
-
-        landmarks_array = np.array(landmarks_array)
-        labels = np.array(labels)
-
-        np.save(os.path.join(self.output_path, "X_landmarks.npy"), landmarks_array)
-        np.save(os.path.join(self.output_path, "y_labels.npy"), labels)
-
-        print(f"✓ Array de landmarks guardado: {landmarks_array.shape}")
-        print(f"✓ Labels guardados: {len(labels)} amostras")
-
-        # 4. Guardar estatísticas
-        stats = {
-            "total_samples": len(self.landmarks_data),
-            "total_letters": len(set([d["letter"] for d in self.landmarks_data])),
-            "samples_per_letter": {},
-            "images_with_left_hand": len(
-                [d for d in self.landmarks_data if d["left_hand_landmarks"] is not None]
-            ),
-            "images_with_right_hand": len(
-                [
-                    d
-                    for d in self.landmarks_data
-                    if d["right_hand_landmarks"] is not None
-                ]
-            ),
-            "images_with_both_hands": len(
-                [
-                    d
-                    for d in self.landmarks_data
-                    if d["left_hand_landmarks"] is not None
-                    and d["right_hand_landmarks"] is not None
-                ]
-            ),
-        }
-
-        # Contar por letra
-        for data_point in self.landmarks_data:
-            letter = data_point["letter"]
-            if letter not in stats["samples_per_letter"]:
-                stats["samples_per_letter"][letter] = 0
-            stats["samples_per_letter"][letter] += 1
-
-        stats_path = os.path.join(self.output_path, "extraction_stats.json")
-        with open(stats_path, "w") as f:
-            json.dump(stats, f, indent=2)
-
-        print(f"\n✓ Estatísticas guardadas: {stats_path}")
-        print(f"  - Total de amostras: {stats['total_samples']}")
-        print(f"  - Mãos esquerdas detectadas: {stats['images_with_left_hand']}")
-        print(f"  - Mãos direitas detectadas: {stats['images_with_right_hand']}")
-        print(f"  - Ambas as mãos detectadas: {stats['images_with_both_hands']}")
-
-
-# ============================================================================
-# MAIN: EXECUTAR PROCESSAMENTO
-# ============================================================================
 
 if __name__ == "__main__":
-    # Configurar caminhos
-    DATASET_PATH = "../data/raw"  # Path para o dataset descompactado
-    OUTPUT_PATH = "../data/processed"  # Path para guardar dados processados
-
-    # Validar que o dataset existe
-    if not os.path.exists(DATASET_PATH):
-        print(f"❌ ERRO: Dataset não encontrado em {DATASET_PATH}")
-        print("Por favor, descompackte o SignAlphaSet em ./data/raw/")
-        exit(1)
-
-    # Criar processador e executar
-    processor = LandmarkBatchProcessor(DATASET_PATH, OUTPUT_PATH)
-
-    # Processar todas as imagens
-    landmarks_data = processor.process_dataset()
-
-    # Guardar resultados
-    processor.save_dataset()
-
-    print("\n" + "=" * 70)
-    print("✅ FASE 1 CONCLUÍDA COM SUCESSO!")
-    print("=" * 70)
-    print(f"\nDataset processado guardado em: {OUTPUT_PATH}")
-    print("\nArquivos gerados:")
-    print(f"  • landmarks_dataset.json   (formato JSON completo)")
-    print(f"  • landmarks_dataset.csv    (formato tabulado)")
-    print(f"  • X_landmarks.npy          (features para ML)")
-    print(f"  • y_labels.npy             (labels para ML)")
-    print(f"  • extraction_stats.json    (estatísticas)")
+    # Executar processamento
+    df = processar_dataset(
+        dataset_path="../data/raw/asl_alphabet_train/asl_alphabet_train", output_path="./processed_dataset"
+    )

@@ -1,0 +1,11 @@
+flask
+numpy
+pandas
+scikit-learn
+opencv-python
+mediapipe
+pillow
+requests
+tqdm
+matplotlib
+seaborn
